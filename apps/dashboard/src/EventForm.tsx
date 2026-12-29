@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { EventType } from '@undangan/core';
-import { api, type AgendaItem, type Content, type EventRow, type Person } from './api.ts';
+import { api, ApiError, type AgendaItem, type Content, type EventRow, type Person } from './api.ts';
 
 // Indonesia ga punya daylight saving, jadi offset-nya tetap
 const ZONES = { 'Asia/Jakarta': ['WIB', 7], 'Asia/Makassar': ['WITA', 8], 'Asia/Jayapura': ['WIT', 9] } as const;
@@ -8,6 +8,18 @@ type Zone = keyof typeof ZONES;
 const toLocal = (iso: string, z: Zone) => new Date(Date.parse(iso) + ZONES[z][1] * 3600_000).toISOString().slice(0, 16);
 const toIso = (local: string, z: Zone) => `${local}:00+0${ZONES[z][1]}:00`;
 const slugify = (s: string) => s.normalize('NFD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+/** Kunci yang sudah ada ga pernah diubah walau labelnya diganti, karena RSVP dan check-in nempel ke situ. */
+function withKeys(agenda: AgendaItem[]) {
+  const used = new Set(['main', ...agenda.flatMap((a) => a.key ?? [])]);
+  return agenda.map((a) => {
+    if (a.key) return a;
+    const base = slugify(a.label).slice(0, 36).replace(/-$/, '') || 'sesi';
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return { ...a, key };
+  });
+}
 const clean = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '')) as T;
 
 const person: Person = { name: '', fullName: '', parents: '' };
@@ -19,6 +31,7 @@ export function EventForm({ event, onSaved }: { event?: EventRow; onSaved: (e: E
   const [c, setC] = useState<Content>(() => event
     ? { ...event.content, agenda: event.content.agenda.map((a) => ({ ...a, startsAt: toLocal(a.startsAt, zone) })) }
     : { title: '', opening: '', closing: '', agenda: [{ ...agendaRow, label: 'Acara' }], gifts: [] });
+  const [split, setSplit] = useState(!!event?.content.agenda.some((a) => a.key));
   const [slug, setSlug] = useState(event?.slug ?? '');
   const [slugTouched, setSlugTouched] = useState(!!event);
   const [status, setStatus] = useState(event?.status ?? 'draft');
@@ -36,7 +49,8 @@ export function EventForm({ event, onSaved }: { event?: EventRow; onSaved: (e: E
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true); setMsg(null);
-    const agenda = c.agenda.map((a) => clean({ ...a, startsAt: toIso(a.startsAt, zone) }));
+    const rows = split ? withKeys(c.agenda) : c.agenda.map(({ key: _, ...a }) => a);
+    const agenda = rows.map((a) => clean({ ...a, startsAt: toIso(a.startsAt, zone) }));
     const startsAt = agenda.map((a) => a.startsAt).sort()[0]!;
     const content = clean({ ...c, agenda, couple: type === 'wedding' ? couple.map(clean) : undefined });
     const data = {
@@ -44,8 +58,13 @@ export function EventForm({ event, onSaved }: { event?: EventRow; onSaved: (e: E
       // Jadwal hapus data ikut geser kalau tanggal acaranya geser
       ...(event && { purgeAt: new Date(Date.parse(event.purgeAt) + Date.parse(startsAt) - Date.parse(event.startsAt)).toISOString() }),
     };
+    const send = (extra?: object) => api<EventRow>(event ? 'PATCH' : 'POST', event ? `/events/${event.id}` : '/events', { ...data, ...extra });
     try {
-      const saved = await api<EventRow>(event ? 'PATCH' : 'POST', event ? `/events/${event.id}` : '/events', data);
+      const saved = await send().catch((err: Error) => {
+        if (!(err instanceof ApiError && err.code === 'session_has_data') || !confirm(`${err.message}. Data itu ga bisa dikembalikan. Lanjut?`)) throw err;
+        return send({ dropSessions: true });
+      });
+      set({ agenda: rows });
       await onSaved(saved);
       setMsg({ ok: true, text: 'Tersimpan' });
     } catch (err) { setMsg({ ok: false, text: (err as Error).message }); }
@@ -74,6 +93,10 @@ export function EventForm({ event, onSaved }: { event?: EventRow; onSaved: (e: E
         </div>)}
       </fieldset>}
       <fieldset><legend>Rangkaian acara</legend>
+        <div className="checks"><label><input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />Pisah tamu, RSVP, dan check-in per rangkaian</label></div>
+        {split && <p className="hint">Tiap rangkaian punya daftar undangan sendiri, misalnya akad cuma keluarga dan resepsi semua tamu. {event
+          ? 'Kalau baru dipisah sekarang, semua tamu yang ada ikut ke tiap rangkaian. Rangkaian yang ditambah belakangan mulai tanpa tamu.'
+          : 'Pilih sesi tiap tamu waktu nambah atau import.'}</p>}
         {c.agenda.map((a, i) => <div className="item" key={i}>
           <div className="row">
             <label>Nama<input required placeholder="Akad" value={a.label} onChange={(e) => setAgenda(i, { label: e.target.value })} /></label>

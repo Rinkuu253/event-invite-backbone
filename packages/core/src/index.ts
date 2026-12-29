@@ -8,6 +8,11 @@ const person = z.object({
   parents: z.string().optional(),
 });
 
+/** Kunci sesi bawaan, dipakai acara yang rangkaiannya ga dipisah. */
+export const MAIN_SESSION = 'main';
+export const sessionKey = z.string().max(40).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'huruf kecil, angka, dan strip saja')
+  .refine((k) => k !== MAIN_SESSION, `"${MAIN_SESSION}" dipakai sistem`);
+
 const base = {
   title: z.string().min(1),
   opening: z.string().optional(),
@@ -18,7 +23,13 @@ const base = {
     place: z.string().min(1),
     address: z.string().optional(),
     mapsUrl: url.optional(),
-  })).min(1),
+    /** Diisi = rangkaian ini jadi sesi sendiri: daftar tamu, RSVP, dan check-in-nya terpisah. */
+    key: sessionKey.optional(),
+  })).min(1).superRefine((agenda, ctx) => {
+    const keys = agenda.flatMap((a) => a.key ?? []);
+    if (keys.length && keys.length < agenda.length) ctx.addIssue({ code: 'custom', message: 'isi key di semua rangkaian, atau kosongkan semuanya' });
+    if (new Set(keys).size < keys.length) ctx.addIssue({ code: 'custom', message: 'key rangkaian ga boleh sama' });
+  }),
   gifts: z.array(z.object({ bank: z.string(), account: z.string(), holder: z.string() })).default([]),
 };
 
@@ -50,14 +61,21 @@ export type PublicEvent = EventCommon & (
 );
 
 export const rsvpInput = z.object({
+  /** Kunci sesi. Boleh kosong kalau tamunya cuma diundang ke 1 sesi. */
+  session: z.string().max(40).optional(),
   status: z.enum(['attending', 'declined']),
   pax: z.number().int().min(0).max(50),
 });
 export type RsvpInput = z.infer<typeof rsvpInput>;
+export type Rsvp = Pick<RsvpInput, 'status' | 'pax'>;
 
+/** Acara tanpa pemisahan punya tepat 1 sesi dengan key "main". */
+export type EventSession = { key: string; name: string; startsAt: string };
+export type InviteSession = EventSession & { rsvp: Rsvp | null; checkedInAt: string | null };
 export type Invite = {
   eventSlug: string; name: string; groupName: string | null; maxPax: number;
-  rsvp: RsvpInput | null; checkedInAt: string | null;
+  /** Cuma sesi yang tamu ini diundang. */
+  sessions: InviteSession[];
 };
 
 export const wishInput = z.object({ message: z.string().trim().min(1).max(500) });
@@ -67,7 +85,8 @@ export type WishPage = { items: Wish[]; nextCursor: string | null };
 export type ScannerGuest = {
   id: string; token: string; name: string; groupName: string | null; maxPax: number; checkedInAt: string | null;
 };
-export type ScannerBundle = { event: { title: string; slug: string }; guests: ScannerGuest[]; serverTime: string };
+/** Token scanner terikat ke 1 sesi, jadi guests cuma berisi tamu sesi itu. */
+export type ScannerBundle = { event: { title: string; slug: string }; session: EventSession; guests: ScannerGuest[]; serverTime: string };
 export const scanItem = z.object({
   id: z.uuid(), guestId: z.uuid(), pax: z.number().int().min(1).max(50), scannedAt: z.iso.datetime(),
 });

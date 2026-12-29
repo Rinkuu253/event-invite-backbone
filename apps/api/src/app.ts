@@ -31,7 +31,7 @@ app.use('*', serveStatic({ root: process.env.DASHBOARD_DIR ?? '../dashboard/dist
 
 app.notFound((c) => c.json({ error: 'tidak ditemukan' }, 404));
 app.onError((e, c) => {
-  if (e instanceof HTTPException) return c.json({ error: e.message || 'request ditolak' }, e.status);
+  if (e instanceof HTTPException) return c.json({ error: e.message || 'request ditolak', ...(typeof e.cause === 'string' && { code: e.cause }) }, e.status);
   if (e instanceof z.ZodError) {
     return c.json({ error: 'data tidak valid', issues: e.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) }, 400);
   }

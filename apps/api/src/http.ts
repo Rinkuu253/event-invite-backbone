@@ -4,7 +4,8 @@ import { HTTPException } from 'hono/http-exception';
 import type { z } from 'zod';
 
 type Status = ConstructorParameters<typeof HTTPException>[0];
-export const fail = (status: NonNullable<Status>, message: string) => new HTTPException(status, { message });
+/** `code` ikut ke respons, buat error yang perlu dibedain oleh dashboard. */
+export const fail = (status: NonNullable<Status>, message: string, code?: string) => new HTTPException(status, { message, cause: code });
 
 export async function body<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
   let raw: unknown;

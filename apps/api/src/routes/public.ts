@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { rsvpInput, wishInput, type Invite, type PublicEvent, type Wish, type WishPage } from '@undangan/core';
+import { rsvpInput, wishInput, type Invite, type InviteSession, type PublicEvent, type Wish, type WishPage } from '@undangan/core';
 import { hot, query } from '../db.ts';
 import { body, fail } from '../http.ts';
 import { rateLimiter } from '../security.ts';
@@ -43,14 +43,19 @@ publicRoutes.use('/invites/*', async (c, next) => { await next(); c.header('Cach
 
 publicRoutes.get('/invites/:token', async (c) => {
   const [g] = await hot<Invite>('invite_by_token', `
-    SELECT e.slug AS "eventSlug", g.name, g.group_name AS "groupName", g.max_pax AS "maxPax", g.checked_in_at AS "checkedInAt",
-      CASE WHEN r.guest_id IS NULL THEN NULL ELSE json_build_object('status', r.status, 'pax', r.pax) END AS rsvp
+    SELECT e.slug AS "eventSlug", g.name, g.group_name AS "groupName", g.max_pax AS "maxPax",
+      COALESCE((SELECT json_agg(json_build_object('key', s.key, 'name', s.name, 'startsAt', s.starts_at, 'checkedInAt', gs.checked_in_at,
+          'rsvp', CASE WHEN gs.rsvp_status IS NULL THEN NULL ELSE json_build_object('status', gs.rsvp_status, 'pax', gs.rsvp_pax) END)
+          ORDER BY s.sort_order)
+        FROM guest_sessions gs JOIN event_sessions s ON s.id = gs.session_id WHERE gs.guest_id = g.id), '[]') AS sessions
     FROM guests g JOIN events e ON e.id = g.event_id AND e.status = 'published'
-    LEFT JOIN rsvps r ON r.guest_id = g.id
     WHERE g.token = $1`, [c.req.param('token')]);
   if (!g) throw fail(404, 'undangan tidak ditemukan');
-  return c.json(g);
+  return c.json({ ...g, sessions: g.sessions.map((s): InviteSession => ({ ...s, startsAt: iso(s.startsAt), checkedInAt: s.checkedInAt && iso(s.checkedInAt) })) });
 });
+
+// Postgres nulis timestamp di dalam JSON pakai offset; samain dengan format tanggal lain di API
+const iso = (t: string) => new Date(t).toISOString();
 
 async function guestByToken(token: string) {
   const [g] = await hot<{ id: string; event_id: string; max_pax: number; config: { sections?: { rsvp?: boolean; wishes?: boolean } } }>('guest_by_token', `
@@ -67,9 +72,14 @@ publicRoutes.put('/invites/:token/rsvp', async (c) => {
   if (g.config.sections?.rsvp === false) throw fail(403, 'RSVP ditutup');
   const pax = input.status === 'attending' ? input.pax : 0;
   if (input.status === 'attending' && (pax < 1 || pax > g.max_pax)) throw fail(400, `jumlah tamu harus 1 sampai ${g.max_pax}`);
-  await query(`INSERT INTO rsvps (guest_id, status, pax) VALUES ($1, $2, $3)
-    ON CONFLICT (guest_id) DO UPDATE SET status = excluded.status, pax = excluded.pax, updated_at = now()`, [g.id, input.status, pax]);
-  return c.json({ status: input.status, pax });
+  const invited = await query<{ id: string; key: string }>(`SELECT s.id, s.key FROM guest_sessions gs
+    JOIN event_sessions s ON s.id = gs.session_id WHERE gs.guest_id = $1 ORDER BY s.sort_order`, [g.id]);
+  if (input.session === undefined && invited.length > 1) throw fail(400, `isi session: ${invited.map((s) => s.key).join(' atau ')}`);
+  const s = input.session === undefined ? invited[0] : invited.find((x) => x.key === input.session);
+  if (!s) throw fail(403, 'tamu tidak diundang ke sesi ini');
+  await query(`UPDATE guest_sessions SET rsvp_status = $3, rsvp_pax = $4, rsvp_at = now()
+    WHERE guest_id = $1 AND session_id = $2`, [g.id, s.id, input.status, pax]);
+  return c.json({ session: s.key, status: input.status, pax });
 });
 
 publicRoutes.post('/invites/:token/wishes', async (c) => {
