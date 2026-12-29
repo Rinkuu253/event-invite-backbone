@@ -1,0 +1,6 @@
+{
+  "name": "@undangan/dashboard", "version": "0.1.0", "private": true, "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build", "typecheck": "tsc -p ." },
+  "dependencies": { "@undangan/core": "*", "react": "^19.3.1", "react-dom": "^19.3.1" },
+  "devDependencies": { "@types/react": "^19", "@types/react-dom": "^19", "@vitejs/plugin-react": "*", "vite": "*", "typescript": "^7.1.2" }
+}

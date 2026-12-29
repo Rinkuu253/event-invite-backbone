@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: undangan
+      POSTGRES_DB: undangan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi di .env}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U undangan"]
+      interval: 5s
+      retries: 10
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://undangan:${POSTGRES_PASSWORD}@db:5432/undangan
+      JWT_SECRET: ${JWT_SECRET:?isi di .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      INVITE_BASE_URL: ${INVITE_BASE_URL:?isi di .env}
+      TRUST_CLOUDFLARE: ${TRUST_CLOUDFLARE:-false}
+    # Cuma localhost: taruh Cloudflare Tunnel atau reverse proxy di depannya
+    ports: ["127.0.0.1:4000:4000"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health"]
+      interval: 30s
+volumes:
+  db:
